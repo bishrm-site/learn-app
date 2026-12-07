@@ -6,7 +6,7 @@ const SUBJ = {
 };
 const BCP = { kn: "kn-IN", en: "en-IN", ml: "ml-IN", hi: "hi-IN" };
 const KEY = "learn-lessons", CODEKEY = "learn-code";
-const S = { view: "home", from: "home", lessons: [], id: null, tab: "read", filter: "all", cfg: {}, code: "", files: [], subj: "kannada", title: "", busy: false, pl: "", tok: 0, rev: {}, pq: null, toast: "", fun: 0 };
+const S = { view: "home", from: "home", addTo: null, imp: "", lessons: [], id: null, tab: "read", filter: "all", cfg: {}, code: "", files: [], subj: "kannada", title: "", busy: false, pl: "", tok: 0, rev: {}, pq: null, toast: "", fun: 0 };
 try { S.lessons = JSON.parse(localStorage.getItem(KEY) || "[]"); S.code = localStorage.getItem(CODEKEY) || ""; } catch { S.lessons = []; }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S.lessons)); } catch { say("Storage is full. Delete an old chapter."); } };
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -80,8 +80,12 @@ async function makeLesson() {
     let r = await post("/api/analyze", { images: S.files.map((d) => d.split(",")[1]), subject: S.subj });
     if (r.status === 401) { const c = prompt("Please enter the access code"); if (!c) throw new Error("Access code needed"); S.code = c.trim(); localStorage.setItem(CODEKEY, S.code); r = await post("/api/analyze", { images: S.files.map((d) => d.split(",")[1]), subject: S.subj }); }
     const j = await r.json(); if (!r.ok) throw new Error(j.error || "Something went wrong");
-    const l = norm(j.lesson); if (S.title.trim()) l.title = S.title.trim(); if (S.subj !== "other" && !SUBJ[l.subject]) l.subject = S.subj;
-    l.demo = !!j.demo; S.lessons.unshift(l); save(); S.files = []; S.title = ""; S.id = l.id; S.tab = firstTab(l); S.view = "lesson"; S.rev = {};
+    let l = norm(j.lesson); const tgt = S.addTo && S.lessons.find((x) => x.id === S.addTo);
+    if (tgt) { const seen = new Set(tgt.lines.map((x) => x.t)), sw = new Set(tgt.words.map((x) => x.t)), sq = new Set(tgt.qa.map((x) => x.q.t));
+      tgt.lines.push(...l.lines.filter((x) => !seen.has(x.t))); tgt.words.push(...l.words.filter((x) => !sw.has(x.t))); tgt.qa.push(...l.qa.filter((x) => !sq.has(x.q.t)));
+      tgt.maths.push(...l.maths); tgt.quiz.push(...l.quiz); l = tgt; S.pq = null; }
+    else { if (S.title.trim()) l.title = S.title.trim(); if (S.subj !== "other" && !SUBJ[l.subject]) l.subject = S.subj; l.demo = !!j.demo; S.lessons.unshift(l); }
+    save(); S.files = []; S.title = ""; S.addTo = null; S.id = l.id; S.tab = firstTab(l); S.view = "lesson"; S.rev = {};
     if (j.demo) setTimeout(() => say("Demo lesson. Add the AI key to read your own photos."), 400);
   } catch (e) { say(e.message || "Something went wrong"); }
   clearInterval(t); S.busy = false; draw();
@@ -148,7 +152,7 @@ function nextQ() {
 const IC = { home: '<path d="M3 11l9-8 9 8M5 10v10h14V10"/>', plus: '<path d="M12 5v14M5 12h14"/>', star: '<polygon points="12,3 14.7,9 21,9.6 16.2,13.8 17.7,20 12,16.7 6.3,20 7.8,13.8 3,9.6 9.3,9" />', back: '<path d="M15 5l-7 7 7 7"/>',
   vol: '<path d="M4 9v6h4l5 4V5L8 9zM16 8a5 5 0 010 8M18.5 5.5a9 9 0 010 13"/>', cam: '<path d="M4 8h3l2-3h6l2 3h3v11H4zM12 17a4 4 0 100-8 4 4 0 000 8z"/>', img: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>', play: '<polygon points="7,4 20,12 7,20" />', bulb: '<path d="M9 18h6M10 21h4M12 3a6 6 0 00-3 11c.6.5 1 1.2 1 2h4c0-.8.4-1.5 1-2a6 6 0 00-3-11z"/>', trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>' };
 const ic = (n, f) => `<svg class="i ${f ? "f" : ""}" viewBox="0 0 24 24" aria-hidden="true">${IC[n]}</svg>`;
-const go = (v) => { stop(); S.from = S.view; S.view = v; draw(); scrollTo(0, 0); };
+const go = (v) => { if (v === "add" && S.view !== "lesson") S.addTo = null; stop(); S.from = S.view; S.view = v; draw(); scrollTo(0, 0); };
 function bar() {
   const l = S.view === "lesson" ? cur() : null, on = (v) => (S.view === v ? "on" : "");
   const left = l ? `<button class="iconbtn" onclick="go('home')" aria-label="Back">${ic("back")}</button><div class="grow bt">${esc(l.title)}</div>` : `<div class="brand" onclick="go('home')"><img src="/icon.svg" alt=""><span>Learn <em>with Me</em></span></div><div class="grow"></div>`;
@@ -177,27 +181,30 @@ function prog() {
 }
 function add() {
   if (S.busy) return bar() + `<div class="pg"><div class="card cen" style="padding:36px 16px"><div class="spin"></div><h2 class="hd" id="fun">${FUN[S.fun]}</h2><div class="mut" style="margin-top:6px">This takes about 20 seconds. Please keep this page open.</div></div></div>`;
-  return bar() + `<div class="pg"><h1 class="hd" style="font-size:26px;margin:4px 2px 14px">Add a chapter</h1>
-  <div class="card"><div class="stepc"><span class="n">1</span><b>Choose the subject</b></div><div class="chips">${Object.entries(SUBJ).map(([k, v]) => `<button class="cp ${S.subj === k ? "on" : ""}" style="--c:${v.c}" onclick="S.subj='${k}';draw()">${v.e} ${v.n}</button>`).join("")}</div></div>
-  <div class="card"><div class="stepc"><span class="n">2</span><b>Add photos of the pages</b></div><div class="up">
+  const tg = S.addTo && S.lessons.find((x) => x.id === S.addTo);
+  return bar() + `<div class="pg"><h1 class="hd" style="font-size:26px;margin:4px 2px 14px">${tg ? "Add more pages" : "Add a chapter"}</h1>${tg ? `<div class="note ok">These pages will be added to <b>${esc(tg.title)}</b>. <button class="btn sm" style="margin-left:6px" onclick="S.addTo=null;draw()">Make a new chapter instead</button></div>` : ""}
+  ${tg ? "" : `<div class="card"><div class="stepc"><span class="n">1</span><b>Choose the subject</b></div><div class="chips">${Object.entries(SUBJ).map(([k, v]) => `<button class="cp ${S.subj === k ? "on" : ""}" style="--c:${v.c}" onclick="S.subj='${k}';draw()">${v.e} ${v.n}</button>`).join("")}</div></div>`}
+  <div class="card"><div class="stepc"><span class="n">${tg ? 1 : 2}</span><b>Add photos of the pages</b></div><div class="up">
    <div class="row2" style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap"><label class="btn lg" style="cursor:pointer">${ic("cam")} Take photo<input type="file" accept="image/*" capture="environment" hidden onchange="pick(this)"></label><label class="btn soft lg" style="cursor:pointer">${ic("img")} Choose photos<input type="file" accept="image/*" multiple hidden onchange="pick(this)"></label></div>
    <div class="thumbs">${S.files.map((f, i) => `<div><img src="${f}" alt="page ${i + 1}"><button onclick="dropPhoto(${i})" aria-label="Remove photo">×</button></div>`).join("")}</div>
    <div class="mut" style="margin-top:12px;font-size:14px;font-weight:600">${S.files.length ? S.files.length + " of 4 photos added" : "Up to 4 photos. Good light, page flat, text sharp."}</div></div></div>
-  <div class="card"><div class="stepc"><span class="n">3</span><b>Name it <span class="mut" style="font-weight:600">(optional)</span></b></div><input class="in" placeholder="For example: My Home" value="${esc(S.title)}" oninput="S.title=this.value"></div>
+  ${tg ? "" : `<div class="card"><div class="stepc"><span class="n">3</span><b>Name it <span class="mut" style="font-weight:600">(optional)</span></b></div><input class="in" placeholder="For example: My Home" value="${esc(S.title)}" oninput="S.title=this.value"></div>`}
   ${S.cfg.demo ? `<div class="note">Demo mode: no AI key is set, so you will get a sample lesson.</div>` : ""}
-  <button class="btn w lg" onclick="makeLesson()" ${S.files.length ? "" : "disabled"}>✨ Make my lesson</button></div>` + nav();
+  <button class="btn w lg" onclick="makeLesson()" ${S.files.length ? "" : "disabled"}>✨ ${tg ? "Add to my chapter" : "Make my lesson"}</button>
+  ${tg ? "" : `<div class="card" style="margin-top:18px"><div class="stepc"><span class="n">↓</span><b>Have a chapter from another device?</b></div><div class="mut" style="font-size:14px;font-weight:600;margin-bottom:8px">Paste the chapter code you copied there.</div><textarea class="in" rows="2" placeholder="Paste chapter code here" oninput="S.imp=this.value">${esc(S.imp)}</textarea><button class="btn soft w" style="margin-top:10px" onclick="importChapter()">Add this chapter</button></div>`}</div>` + nav();
 }
 function openLesson(id) { stop(); S.id = id; const l = cur(); S.tab = firstTab(l); S.from = S.view; S.view = "lesson"; S.rev = {}; S.pq = null; draw(); scrollTo(0, 0); }
 const rowT = (k, lab, txt, c, extra = "") => `<button class="rw" style="--c:${c}" onclick="${k}"><span class="lb">${lab}</span><span class="tx ${extra}">${esc(txt)}</span><span class="sp">${ic("vol")}</span></button>`;
 function lessonView() {
   const l = cur(); if (!l) { S.view = "home"; return home(); }
-  const sj = SUBJ[l.subject], T = [["read", "📖", "Read", l.lines.length], ["words", "🔤", "Words", l.words.length], ["qa", "❓", "Questions", l.qa.length], ["maths", "🔢", "Maths", l.maths.length], ["practice", "🎯", "Practise", 1], ["edit", "✏️", "Fix", l.lines.length]].filter((t) => t[3]);
+  const sj = SUBJ[l.subject], T = [["read", "📖", "Read", l.lines.length], ["words", "🔤", "Words", l.words.length], ["qa", "❓", "Questions", 1], ["maths", "🔢", "Maths", l.maths.length], ["practice", "🎯", "Practise", 1], ["edit", "✏️", "Fix", l.lines.length]].filter((t) => t[3]);
   const miss = ["kn", "ml"].filter((x) => (x === "ml" || l.lang === x) && !hasVoice(x));
   let b = "";
   if (S.tab === "read") b = `<div class="rd two">` + l.lines.map((x, i) => `<div class="lc"><div class="top"><button class="play" data-k="l${i}all" onclick="sayLine(${i},'all')" aria-label="Play all three languages">${ic("play", 1)}</button><div class="t ${l.lang}" style="flex:1;min-width:0">${esc(x.t)}</div></div>
     <div class="rows">${x.r ? rowT(`sayLine(${i},'o')`, "Sounds like", x.r, tagc.o) : ""}${rowT(`sayLine(${i},'en')`, "English", x.en, tagc.en)}${rowT(`sayLine(${i},'ml')`, "Malayalam", x.ml, tagc.ml, "ml")}</div></div>`).join("") + `</div>`;
   if (S.tab === "words") b = `<div class="wd">${l.words.map((w, i) => `<button class="wc" data-k="w${i}" onclick="sayWord(${i})"><div class="em">${esc(w.emoji)}</div><div class="t ${l.lang}">${esc(w.t)}</div>${w.r ? `<div class="r">${esc(w.r)}</div>` : ""}<div class="en">${esc(w.en)}</div><div class="mlt ml">${esc(w.ml)}</div><div class="mut" style="font-size:13px;margin-top:8px;font-weight:700">${ic("vol")} Tap to listen</div></button>`).join("")}</div>`;
-  if (S.tab === "qa") b = `<div class="rd">` + l.qa.map((p, i) => `<div class="lc"><div class="top"><button class="play" data-k="q${i}q" onclick="sayQA(${i},'q')" aria-label="Play question">${ic("play", 1)}</button><div style="flex:1;min-width:0"><div class="t ${l.lang}" style="font-size:22px">${esc(p.q.t)}</div></div></div>
+  if (S.tab === "qa" && !l.qa.length) b = `<div class="card cen mut" style="padding:28px 16px"><div style="font-size:40px">❓</div><b>No questions found in these pages.</b><div style="margin-top:6px">If the book has exercise pages, use Add more pages to add them.</div></div>`;
+  else if (S.tab === "qa") b = `<div class="rd">` + l.qa.map((p, i) => `<div class="lc"><div class="top"><button class="play" data-k="q${i}q" onclick="sayQA(${i},'q')" aria-label="Play question">${ic("play", 1)}</button><div style="flex:1;min-width:0"><div class="t ${l.lang}" style="font-size:22px">${esc(p.q.t)}</div></div></div>
     <div class="rows">${p.q.r ? rowT(`sayQA(${i},'q')`, "Sounds like", p.q.r, tagc.o) : ""}${rowT(`sayQA(${i},'q')`, "English", p.q.en, tagc.en)}${rowT(`sayQA(${i},'q')`, "Malayalam", p.q.ml, tagc.ml, "ml")}</div>
     <div style="padding:0 14px 14px">${S.rev["a" + i] ? `<div class="ans pop"><div class="top" style="padding:0"><button class="play" data-k="q${i}a" onclick="sayQA(${i},'a')">${ic("play", 1)}</button><div style="flex:1"><div class="t ${l.lang}" style="font-size:22px">${esc(p.a.t)}</div>${p.a.r ? `<div style="color:var(--kn);font-weight:800">${esc(p.a.r)}</div>` : ""}<div style="font-weight:700">${esc(p.a.en)}</div><div class="ml" style="color:#DB2777;font-weight:700">${esc(p.a.ml)}</div></div></div></div>` : `<button class="btn soft w" onclick="S.rev['a${i}']=1;draw()">${ic("bulb")} Show the answer</button>`}</div></div>`).join("") + `</div>`;
   if (S.tab === "maths") b = `<div class="rd two">` + l.maths.map((m, i) => `<div class="lc" style="padding:16px"><div class="top" style="padding:0"><button class="play" data-k="m${i}" onclick="sayMath(${i})" aria-label="Read aloud">${ic("play", 1)}</button><div style="flex:1;font-family:'Poppins';font-weight:600;font-size:18px">${i + 1}. ${esc(m.q)}</div></div>${vis(m, !!S.rev[i])}
@@ -206,7 +213,7 @@ function lessonView() {
   if (S.tab === "edit") b = `<div class="note">Check what the AI read. Fix any mistakes so the audio is right. Changes save on this device.</div><div class="card"><b>Chapter name</b><input class="in" style="margin-top:6px" value="${esc(l.title)}" oninput="cur().title=this.value;save()"></div>${l.lines.map((x, i) => `<div class="card">${[["t", "Original"], ["r", "Sounds like"], ["en", "English"], ["ml", "Malayalam"]].map(([f, n]) => `<div class="mut" style="font-size:13px;font-weight:800;margin-top:6px">${n}</div><textarea class="in ${f === "t" ? l.lang : f === "ml" ? "ml" : ""}" rows="1" oninput="cur().lines[${i}].${f}=this.value;save()">${esc(x[f])}</textarea>`).join("")}</div>`).join("")}<button class="btn red w" onclick="delLesson()">${ic("trash")} Delete this chapter</button>`;
   return bar() + `<div class="pg"><div class="lh"><span class="chip" style="--c:${sj.c}">${sj.e} ${sj.n}</span>${l.demo ? `<span class="chip" style="--c:#6B6890">Sample</span>` : ""}<span style="margin-left:auto;color:#b9850a;font-weight:800">${"★".repeat(l.stars || 0)}${"☆".repeat(5 - (l.stars || 0))}</span></div>
   <div class="tabs">${T.map((t) => `<button class="tab ${S.tab === t[0] ? "on" : ""}" onclick="stop();S.tab='${t[0]}';if('${t[0]}'==='practice'&&!S.pq)startPractice();else draw()"><span class="e">${t[1]}</span>${t[2]}</button>`).join("")}</div>
-  ${miss.length && ["read", "words", "qa"].includes(S.tab) ? `<div class="note">No ${miss.map((x) => ({ kn: "Kannada", ml: "Malayalam" }[x])).join(" or ")} voice found on this device. On Android: Settings, Language, Text-to-speech, install it. On a laptop, Microsoft Edge has the best Kannada and Malayalam voices.</div>` : ""}${b}</div>` + nav();
+  ${miss.length && ["read", "words", "qa"].includes(S.tab) ? `<div class="note">No ${miss.map((x) => ({ kn: "Kannada", ml: "Malayalam" }[x])).join(" or ")} voice found on this device. On Android: Settings, Language, Text-to-speech, install it. On a laptop, Microsoft Edge has the best Kannada and Malayalam voices.</div>` : ""}${b}${S.tab !== "practice" ? `<div class="card" style="margin-top:16px"><div class="h2" style="margin:0 0 10px;font-size:16px">This chapter</div><div style="display:grid;gap:10px"><button class="btn soft w" onclick="addPages()">${ic("plus")} Add more pages to this chapter</button><button class="btn soft w" onclick="shareChapter()">${ic("img")} Share to another device</button></div></div>` : ""}</div>` + nav();
 }
 function practice(l) {
   const p = S.pq; if (!p) return `<div class="card cen" style="padding:30px 16px"><div class="big">🎯</div><h2 class="hd">Ready to practise?</h2><div class="mut" style="margin:6px 0 16px">Up to 10 quick questions. Win stars!</div><button class="btn lg" onclick="startPractice()">${ic("play", 1)} Start</button></div>`;
@@ -216,6 +223,22 @@ function practice(l) {
   <div class="card cen">${q.big ? `<div class="big">${esc(q.big)}</div>` : ""}<h2 class="hd" style="font-size:21px;margin-top:6px">${esc(q.q)}</h2>${q.say ? `<div style="margin-top:10px"><button class="play" style="margin:0 auto" data-k="pq" onclick="speakQ()" aria-label="Listen">${ic("vol")}</button></div>` : ""}</div>
   ${q.opts.map((o, i) => `<button class="opt ${p.pick >= 0 ? (i === q.ans ? "good" : i === p.pick ? "wrong" : "") : ""} ${/[\u0C80-\u0CFF]/.test(o) ? "kn" : ""}" onclick="answer(${i})"><span class="k">${K[i] || i + 1}</span><span>${esc(o)}</span></button>`).join("")}
   ${p.pick >= 0 ? `<div class="card pop" style="border:2px solid ${p.pick === q.ans ? "var(--mint)" : "var(--bad)"}"><b class="hd">${p.pick === q.ans ? "🎉 Correct! Well done!" : "Not quite. Let us learn it:"}</b><div style="font-weight:600;margin-top:4px">${esc(q.why || "")}</div>${q.vis ? vis(q.vis, true) : ""}</div><button class="btn lg w" onclick="nextQ()">${p.i + 1 >= p.qs.length ? "See my stars" : "Next"}</button>` : ""}`;
+}
+function addPages() { S.addTo = S.id; S.subj = cur().subject; S.files = []; go("add"); }
+const enc = (o) => btoa(unescape(encodeURIComponent(JSON.stringify(o))));
+async function shareChapter() {
+  const l = cur(), code = "LWM1:" + enc({ ...l, demo: false });
+  try { if (navigator.share) { await navigator.share({ title: l.title, text: code }); return; } } catch (e) { if (e && e.name === "AbortError") return; }
+  try { await navigator.clipboard.writeText(code); say("Chapter code copied. Paste it in WhatsApp or Notes."); } catch { prompt("Copy this chapter code:", code); }
+}
+function importChapter() {
+  try {
+    const t = (S.imp || "").trim().replace(/^.*?LWM1:/s, ""); if (!t) return say("Paste the chapter code first");
+    if (t.length > 400000) return say("That code is too large");
+    const o = JSON.parse(decodeURIComponent(escape(atob(t.replace(/\s/g, ""))))), l = norm(o); l.stars = Math.max(0, Math.min(5, +o.stars || 0)); if (o.title) l.title = String(o.title).slice(0, 80);
+    if (!l.lines.length && !l.words.length && !l.qa.length && !l.maths.length) return say("That code has no lessons in it");
+    S.lessons.unshift(l); save(); S.imp = ""; S.id = l.id; S.tab = firstTab(l); S.view = "lesson"; draw(); say("Chapter added");
+  } catch { say("That code could not be read. Copy the whole message again."); }
 }
 const speakQ = () => { const q = S.pq.qs[S.pq.i]; if (q.say) sayText("pq", q.say[0], q.say[1]); };
 function delLesson() { if (!confirm("Delete this chapter?")) return; S.lessons = S.lessons.filter((l) => l.id !== S.id); save(); stop(); S.view = "home"; draw(); }
