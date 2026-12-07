@@ -1,7 +1,7 @@
 // Learn: photo of a textbook page -> read-aloud lesson (original, pronunciation, English, Malayalam).
 // The Gemini key stays on the server. Without a key the app runs in demo mode with sample lessons.
 import { join } from "node:path";
-import { timingSafeEqual } from "node:crypto";
+import { timingSafeEqual, createHash } from "node:crypto";
 import { SAMPLES } from "./samples.js";
 
 const DIR = import.meta.dir;
@@ -34,6 +34,29 @@ setInterval(() => { const n = Date.now(); for (const [k, v] of hits) if (!v.some
 
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 const codeOk = (req) => !process.env.APP_CODE || same(req.headers.get("x-code") || "", process.env.APP_CODE);
+
+const syncOn = () => !!(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN);
+const syncKey = () => "learn:" + createHash("sha256").update(process.env.APP_CODE || "open").digest("hex").slice(0, 32);
+async function kv(cmd) {
+  const r = await fetch(process.env.UPSTASH_REDIS_REST_URL, { method: "POST", headers: { Authorization: "Bearer " + process.env.UPSTASH_REDIS_REST_TOKEN }, body: JSON.stringify(cmd) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.error) throw new Error("kv " + (j.error || r.status));
+  return j.result;
+}
+export function mergeLib(a, b) {
+  const ls = new Map(), del = {};
+  for (const src of [a, b]) {
+    for (const [k, v] of Object.entries((src && src.del) || {})) if (+v > (del[k] || 0)) del[k] = +v;
+    for (const l of (src && src.lessons) || []) {
+      if (!l || typeof l.id !== "string") continue;
+      const o = ls.get(l.id);
+      if (!o || (+l.u || 0) > (+o.u || 0)) ls.set(l.id, l);
+    }
+  }
+  const lessons = [...ls.values()].filter((l) => !(del[l.id] > (+l.u || 0))).sort((x, y) => (+y.created || 0) - (+x.created || 0)).slice(0, 200);
+  const dl = Object.fromEntries(Object.entries(del).sort((x, y) => y[1] - x[1]).slice(0, 300));
+  return { lessons, del: dl };
+}
 
 async function analyze(images, subject) {
   const key = process.env.GEMINI_API_KEY;
@@ -70,10 +93,22 @@ export function createApp({ port = 3000 } = {}) {
     const ip = req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "local";
     try {
       if (p === "/api/health") return json({ ok: true });
-      if (p === "/api/config") return json({ demo: !process.env.GEMINI_API_KEY, needCode: !!process.env.APP_CODE });
+      if (p === "/api/config") return json({ demo: !process.env.GEMINI_API_KEY, needCode: !!process.env.APP_CODE, sync: syncOn() });
       if (p === "/api/check" && req.method === "POST") {
         if (limited("chk:" + ip, 20, 600_000)) return json({ error: "Too many tries. Wait a few minutes." }, 429);
         return codeOk(req) ? json({ ok: true }) : json({ error: "Wrong access code" }, 401);
+      }
+      if (p === "/api/sync" && req.method === "POST") {
+        if (!syncOn()) return json({ error: "Sync is not set up" }, 404);
+        if (!codeOk(req)) return json({ error: "Wrong access code" }, 401);
+        if (limited("sy:" + ip, 240, 3_600_000)) return json({ error: "Too many syncs. Try later." }, 429);
+        const body = await req.json().catch(() => null);
+        if (!body || !Array.isArray(body.lessons) || typeof body.del !== "object") return json({ error: "Bad data" }, 400);
+        let old = null; try { old = JSON.parse((await kv(["GET", syncKey()])) || "null"); } catch (e) { if (!String(e.message).startsWith("kv")) old = null; else throw e; }
+        const m = mergeLib(old, body), out = JSON.stringify(m);
+        if (out.length > 900_000) return json({ error: "Library is too large. Delete old chapters." }, 413);
+        await kv(["SET", syncKey(), out]);
+        return json(m);
       }
       if (p === "/api/analyze" && req.method === "POST") {
         if (!codeOk(req)) return json({ error: "Wrong access code" }, 401);

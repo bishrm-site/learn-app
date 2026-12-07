@@ -8,7 +8,35 @@ const BCP = { kn: "kn-IN", en: "en-IN", ml: "ml-IN", hi: "hi-IN" };
 const KEY = "learn-lessons", CODEKEY = "learn-code";
 const S = { view: "home", from: "home", addTo: null, imp: "", lessons: [], id: null, tab: "read", filter: "all", cfg: {}, code: "", files: [], subj: "kannada", title: "", busy: false, pl: "", tok: 0, rev: {}, pq: null, toast: "", fun: 0 };
 try { S.lessons = JSON.parse(localStorage.getItem(KEY) || "[]"); S.code = localStorage.getItem(CODEKEY) || ""; } catch { S.lessons = []; }
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S.lessons)); } catch { say("Storage is full. Delete an old chapter."); } };
+S.sync = ""; S.del = {}; const snap = {};
+try { S.del = JSON.parse(localStorage.getItem("learn-del") || "{}") || {}; } catch { S.del = {}; }
+for (const l of S.lessons) snap[l.id] = JSON.stringify({ ...l, u: 0 });
+const save = () => {
+  for (const l of S.lessons) { const j = JSON.stringify({ ...l, u: 0 }); if (snap[l.id] !== j) { l.u = Date.now(); snap[l.id] = j; } }
+  try { localStorage.setItem(KEY, JSON.stringify(S.lessons)); localStorage.setItem("learn-del", JSON.stringify(S.del)); } catch { say("Storage is full. Delete an old chapter."); }
+  clearTimeout(save.t); save.t = setTimeout(() => sync(), 1500);
+};
+let syncing = false;
+async function sync(manual) {
+  if (!S.cfg.sync || syncing || S.busy) return;
+  syncing = true; S.sync = "busy"; if (manual) draw();
+  try {
+    let r = await post("/api/sync", { lessons: S.lessons, del: S.del });
+    if (r.status === 401) { const c = prompt("Please enter the access code"); if (!c) throw new Error("code"); S.code = c.trim(); localStorage.setItem(CODEKEY, S.code); r = await post("/api/sync", { lessons: S.lessons, del: S.del }); }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "sync " + r.status);
+    const m = await r.json(), before = JSON.stringify(S.lessons.map((l) => [l.id, l.u]));
+    const mine = new Map(S.lessons.map((l) => [l.id, l]));
+    S.lessons = m.lessons.map((o) => { const x = mine.get(o.id); if (x && (+x.u || 0) >= (+o.u || 0)) return x; const l = norm(o); l.id = String(o.id).slice(0, 40); l.stars = Math.max(0, Math.min(5, +o.stars || 0)); l.created = +o.created || Date.now(); l.u = +o.u || 0; return l; });
+    S.del = m.del || {};
+    for (const l of S.lessons) snap[l.id] = JSON.stringify({ ...l, u: 0 });
+    localStorage.setItem(KEY, JSON.stringify(S.lessons)); localStorage.setItem("learn-del", JSON.stringify(S.del));
+    S.sync = "ok"; if (S.id && !S.lessons.some((l) => l.id === S.id)) { S.id = null; if (S.view === "lesson") S.view = "home"; }
+    if (manual || before !== JSON.stringify(S.lessons.map((l) => [l.id, l.u]))) draw();
+  } catch (e) { S.sync = "err"; if (manual) say("Could not sync. Check internet and try again."); else draw(); }
+  syncing = false;
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) sync(); });
+setInterval(() => { if (!document.hidden) sync(); }, 60000);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const cur = () => S.lessons.find((l) => l.id === S.id);
 const totalStars = () => S.lessons.reduce((a, l) => a + (l.stars || 0), 0);
@@ -156,7 +184,7 @@ const go = (v) => { if (v === "add" && S.view !== "lesson") S.addTo = null; stop
 function bar() {
   const l = S.view === "lesson" ? cur() : null, on = (v) => (S.view === v ? "on" : "");
   const left = l ? `<button class="iconbtn" onclick="go('home')" aria-label="Back">${ic("back")}</button><div class="grow bt">${esc(l.title)}</div>` : `<div class="brand" onclick="go('home')"><img src="/icon.svg" alt=""><span>Learn <em>with Me</em></span></div><div class="grow"></div>`;
-  return `<div class="bar">${left}<div class="dnav"><button class="${on("home")}" onclick="go('home')">Home</button><button class="${on("add")}" onclick="go('add')">Add chapter</button><button class="${on("prog")}" onclick="go('prog')">My stars</button></div><div class="pill" title="Stars you earned">${ic("star", 1)} <span style="color:#b9850a">${totalStars()}</span></div></div>`;
+  return `<div class="bar">${left}<div class="dnav"><button class="${on("home")}" onclick="go('home')">Home</button><button class="${on("add")}" onclick="go('add')">Add chapter</button><button class="${on("prog")}" onclick="go('prog')">My stars</button></div>${S.cfg.sync ? `<button class="pill" style="border:0;cursor:pointer" onclick="sync(1)" title="Tap to sync now">☁️ <span style="font-size:13px">${{ ok: "Synced", busy: "Syncing", err: "Not synced" }[S.sync] || "Sync"}</span></button>` : ""}<div class="pill" title="Stars you earned">${ic("star", 1)} <span style="color:#b9850a">${totalStars()}</span></div></div>`;
 }
 function nav() {
   const b = (v, i, t) => `<button class="${S.view === v ? "on" : ""}" onclick="go('${v}')">${ic(i)}<span>${t}</span></button>`;
@@ -210,7 +238,7 @@ function lessonView() {
   if (S.tab === "maths") b = `<div class="rd two">` + l.maths.map((m, i) => `<div class="lc" style="padding:16px"><div class="top" style="padding:0"><button class="play" data-k="m${i}" onclick="sayMath(${i})" aria-label="Read aloud">${ic("play", 1)}</button><div style="flex:1;font-family:'Poppins';font-weight:600;font-size:18px">${i + 1}. ${esc(m.q)}</div></div>${vis(m, !!S.rev[i])}
     ${S.rev[i] ? `<div class="stp pop">${m.steps.map((s, k) => `<div class="s"><b class="n">${k + 1}</b><span style="font-weight:600">${esc(s)}</span></div>`).join("")}<div class="note ok"><b>Answer: ${esc(m.answer)}</b>${m.ml ? `<div class="ml" style="margin-top:4px">${esc(m.ml)}</div>` : ""}</div></div>` : `<button class="btn soft w" onclick="S.rev[${i}]=1;draw()">${ic("bulb")} Show how to solve</button>`}</div>`).join("") + `</div>`;
   if (S.tab === "practice") b = practice(l);
-  if (S.tab === "edit") b = `<div class="note">Check what the AI read. Fix any mistakes so the audio is right. Changes save on this device.</div><div class="card"><b>Chapter name</b><input class="in" style="margin-top:6px" value="${esc(l.title)}" oninput="cur().title=this.value;save()"></div>${l.lines.map((x, i) => `<div class="card">${[["t", "Original"], ["r", "Sounds like"], ["en", "English"], ["ml", "Malayalam"]].map(([f, n]) => `<div class="mut" style="font-size:13px;font-weight:800;margin-top:6px">${n}</div><textarea class="in ${f === "t" ? l.lang : f === "ml" ? "ml" : ""}" rows="1" oninput="cur().lines[${i}].${f}=this.value;save()">${esc(x[f])}</textarea>`).join("")}</div>`).join("")}<button class="btn red w" onclick="delLesson()">${ic("trash")} Delete this chapter</button>`;
+  if (S.tab === "edit") b = `<div class="note">Check what the AI read. Fix any mistakes so the audio is right. Changes save automatically.</div><div class="card"><b>Chapter name</b><input class="in" style="margin-top:6px" value="${esc(l.title)}" oninput="cur().title=this.value;save()"></div>${l.lines.map((x, i) => `<div class="card">${[["t", "Original"], ["r", "Sounds like"], ["en", "English"], ["ml", "Malayalam"]].map(([f, n]) => `<div class="mut" style="font-size:13px;font-weight:800;margin-top:6px">${n}</div><textarea class="in ${f === "t" ? l.lang : f === "ml" ? "ml" : ""}" rows="1" oninput="cur().lines[${i}].${f}=this.value;save()">${esc(x[f])}</textarea>`).join("")}</div>`).join("")}<button class="btn red w" onclick="delLesson()">${ic("trash")} Delete this chapter</button>`;
   return bar() + `<div class="pg"><div class="lh"><span class="chip" style="--c:${sj.c}">${sj.e} ${sj.n}</span>${l.demo ? `<span class="chip" style="--c:#6B6890">Sample</span>` : ""}<span style="margin-left:auto;color:#b9850a;font-weight:800">${"★".repeat(l.stars || 0)}${"☆".repeat(5 - (l.stars || 0))}</span></div>
   <div class="tabs">${T.map((t) => `<button class="tab ${S.tab === t[0] ? "on" : ""}" onclick="stop();S.tab='${t[0]}';if('${t[0]}'==='practice'&&!S.pq)startPractice();else draw()"><span class="e">${t[1]}</span>${t[2]}</button>`).join("")}</div>
   ${miss.length && ["read", "words", "qa"].includes(S.tab) ? `<div class="note">No ${miss.map((x) => ({ kn: "Kannada", ml: "Malayalam" }[x])).join(" or ")} voice found on this device. On Android: Settings, Language, Text-to-speech, install it. On a laptop, Microsoft Edge has the best Kannada and Malayalam voices.</div>` : ""}${b}${S.tab !== "practice" ? `<div class="card" style="margin-top:16px"><div class="h2" style="margin:0 0 10px;font-size:16px">This chapter</div><div style="display:grid;gap:10px"><button class="btn soft w" onclick="addPages()">${ic("plus")} Add more pages to this chapter</button><button class="btn soft w" onclick="shareChapter()">${ic("img")} Share to another device</button></div></div>` : ""}</div>` + nav();
@@ -241,12 +269,12 @@ function importChapter() {
   } catch { say("That code could not be read. Copy the whole message again."); }
 }
 const speakQ = () => { const q = S.pq.qs[S.pq.i]; if (q.say) sayText("pq", q.say[0], q.say[1]); };
-function delLesson() { if (!confirm("Delete this chapter?")) return; S.lessons = S.lessons.filter((l) => l.id !== S.id); save(); stop(); S.view = "home"; draw(); }
+function delLesson() { if (!confirm("Delete this chapter?")) return; S.del[S.id] = Date.now(); S.lessons = S.lessons.filter((l) => l.id !== S.id); save(); stop(); S.view = "home"; draw(); }
 
 function draw() {
   const y = scrollY, A = document.getElementById("app"), key = S.view + S.tab + (S.pq ? S.pq.i : "");
   A.innerHTML = (S.view === "add" ? add() : S.view === "lesson" ? lessonView() : S.view === "prog" ? prog() : home()) + (S.toast ? `<div class="toast" role="status">${esc(S.toast)}</div>` : "");
   mark(); if (A.dataset.v === key) scrollTo(0, y); A.dataset.v = key;
 }
-fetch("/api/config").then((r) => r.json()).then((c) => { S.cfg = c; draw(); }).catch(() => {});
+fetch("/api/config").then((r) => r.json()).then((c) => { S.cfg = c; draw(); sync(); }).catch(() => {});
 draw();

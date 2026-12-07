@@ -40,8 +40,8 @@ test("frontend renders every screen without errors", async () => {
   const src = await Bun.file(import.meta.dir + "/app.js").text();
   const els = {}; const el = (id) => (els[id] ||= { innerHTML: "", dataset: {}, textContent: "" });
   const store = {};
-  const ctx = { document: { getElementById: el, querySelectorAll: () => [] }, localStorage: { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v } },
-    fetch: () => Promise.reject(new Error("x")), scrollY: 0, scrollTo() {}, setTimeout, clearInterval, setInterval, confirm: () => true, prompt: () => "", console };
+  const ctx = { document: { hidden: true, addEventListener() {}, getElementById: el, querySelectorAll: () => [] }, localStorage: { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v } },
+    fetch: () => Promise.reject(new Error("x")), scrollY: 0, scrollTo() {}, setTimeout, clearTimeout, clearInterval, setInterval, confirm: () => true, prompt: () => "", console };
   ctx.window = ctx; vm.createContext(ctx); vm.runInContext(src, ctx);
   const run = (c) => vm.runInContext(c, ctx), app = () => els.app.innerHTML;
   run("draw()"); expect(app()).toContain("Add a chapter");
@@ -62,4 +62,23 @@ test("frontend renders every screen without errors", async () => {
   run("S.view='add';S.files=[];draw()"); expect(app()).toContain("Make my lesson");
   run("S.lessons=[];S.view='home';draw()"); expect(app()).toContain("No chapters yet");
   expect(run("esc('<b>\"x\"</b>')")).not.toContain("<b>");
+});
+
+test("sync merges chapters between two devices", async () => {
+  const store = new Map();
+  const fake = Bun.serve({ port: 0, async fetch(req) { const c = await req.json(); if (c[0] === "GET") return Response.json({ result: store.get(c[1]) ?? null }); store.set(c[1], c[2]); return Response.json({ result: "OK" }); } });
+  process.env.UPSTASH_REDIS_REST_URL = "http://localhost:" + fake.port; process.env.UPSTASH_REDIS_REST_TOKEN = "t"; process.env.APP_CODE = "2468";
+  const h = { "x-code": "2468" };
+  expect((await (await fetch(base + "/api/config")).json()).sync).toBe(true);
+  expect((await post("/api/sync", { lessons: [], del: {} })).status).toBe(401);
+  const A = { id: "a1", title: "Laptop", created: 2, u: 10, lines: [], words: [], qa: [{ q: { t: "ಪ್ರಶ್ನೆ" } }] };
+  const B = { id: "b1", title: "Phone", created: 1, u: 20, lines: [], words: [] };
+  let r = await (await post("/api/sync", { lessons: [A], del: {} }, h)).json(); expect(r.lessons.length).toBe(1);
+  r = await (await post("/api/sync", { lessons: [B], del: {} }, h)).json(); expect(r.lessons.map((l) => l.id).sort()).toEqual(["a1", "b1"]);
+  r = await (await post("/api/sync", { lessons: [{ ...A, title: "Laptop 2", u: 30 }], del: {} }, h)).json(); expect(r.lessons.find((l) => l.id === "a1").title).toBe("Laptop 2");
+  r = await (await post("/api/sync", { lessons: [], del: { b1: 40 } }, h)).json(); expect(r.lessons.map((l) => l.id)).toEqual(["a1"]);
+  r = await (await post("/api/sync", { lessons: [B], del: {} }, h)).json(); expect(r.lessons.map((l) => l.id)).toEqual(["a1"]);
+  expect((await post("/api/sync", { nope: 1 }, h)).status).toBe(400);
+  delete process.env.UPSTASH_REDIS_REST_URL; delete process.env.UPSTASH_REDIS_REST_TOKEN; delete process.env.APP_CODE; fake.stop(true);
+  expect((await post("/api/sync", { lessons: [], del: {} })).status).toBe(404);
 });
