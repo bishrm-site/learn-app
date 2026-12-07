@@ -62,6 +62,8 @@ test("frontend renders every screen without errors", async () => {
   run("{const L=norm(JSON.parse(__p));S.lessons.unshift(L);S.id=L.id;S.view='lesson';S.tab='pics';draw()}");
   expect(run("cur().pics.length")).toBe(1); expect(app()).toContain("Pictures"); expect(app()).toContain("data:image/jpeg;base64,/9j/4AAQ"); expect(app()).toContain("Lalbagh garden");
   run("S.zoom=0;draw()"); expect(app()).toContain("class=\"zoom\""); run("S.zoom=null");
+  run("{const L=norm(JSON.parse(__p));delete L.pics;S.lessons.unshift(L);S.id=L.id;S.view='lesson';S.tab='read';draw()}");
+  expect(app()).toContain("Read"); expect(app()).not.toContain("Pictures");
   run("S.view='prog';draw()"); expect(app()).toContain("My stars"); expect(app()).toContain("bnav");
   run("S.view='add';S.files=[];draw()"); expect(app()).toContain("Make my lesson");
   run("S.lessons=[];S.view='home';draw()"); expect(app()).toContain("No chapters yet");

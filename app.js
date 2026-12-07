@@ -8,6 +8,7 @@ const BCP = { kn: "kn-IN", en: "en-IN", ml: "ml-IN", hi: "hi-IN" };
 const KEY = "learn-lessons", CODEKEY = "learn-code";
 const S = { view: "home", from: "home", addTo: null, imp: "", lessons: [], id: null, tab: "read", filter: "all", cfg: {}, code: "", files: [], subj: "kannada", title: "", busy: false, pl: "", tok: 0, rev: {}, pq: null, toast: "", fun: 0 };
 try { S.lessons = JSON.parse(localStorage.getItem(KEY) || "[]"); S.code = localStorage.getItem(CODEKEY) || ""; } catch { S.lessons = []; }
+for (const l of S.lessons) if (!Array.isArray(l.pics)) l.pics = [];
 S.sync = ""; S.del = {}; const snap = {};
 try { S.del = JSON.parse(localStorage.getItem("learn-del") || "{}") || {}; } catch { S.del = {}; }
 for (const l of S.lessons) snap[l.id] = JSON.stringify({ ...l, u: 0 });
@@ -52,7 +53,7 @@ async function syncPics() {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) sync(); });
 setInterval(() => { if (!document.hidden) sync(); }, 60000);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const cur = () => S.lessons.find((l) => l.id === S.id);
+const cur = () => { const l = S.lessons.find((x) => x.id === S.id); if (l && !Array.isArray(l.pics)) l.pics = []; return l; };
 const totalStars = () => S.lessons.reduce((a, l) => a + (l.stars || 0), 0);
 function say(t) { S.toast = t; draw(); setTimeout(() => { S.toast = ""; draw(); }, 2600); }
 
