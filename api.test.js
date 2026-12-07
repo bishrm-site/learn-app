@@ -12,6 +12,8 @@ test("health, config and pages", async () => {
   const h = await fetch(base + "/"); expect(h.status).toBe(200); expect(h.headers.get("content-security-policy")).toContain("default-src 'self'");
   expect((await fetch(base + "/app.js")).status).toBe(200);
   expect((await fetch(base + "/server.js")).status).toBe(404);
+  const ic = await fetch(base + "/icon-192.png"); expect(ic.status).toBe(200); expect(ic.headers.get("content-type")).toBe("image/png");
+  expect((await fetch(base + "/logo.svg")).status).toBe(200);
   expect((await fetch(base + "/../server.js")).status).toBe(404);
 });
 test("analyze validates input and returns demo lessons without a key", async () => {
@@ -42,7 +44,7 @@ test("frontend renders every screen without errors", async () => {
     fetch: () => Promise.reject(new Error("x")), scrollY: 0, scrollTo() {}, setTimeout, clearInterval, setInterval, confirm: () => true, prompt: () => "", console };
   ctx.window = ctx; vm.createContext(ctx); vm.runInContext(src, ctx);
   const run = (c) => vm.runInContext(c, ctx), app = () => els.app.innerHTML;
-  run("draw()"); expect(app()).toContain("Add a new chapter");
+  run("draw()"); expect(app()).toContain("Add a chapter");
   const { SAMPLES } = await import("./samples.js");
   for (const k of ["kannada", "maths"]) {
     ctx.__j = JSON.stringify(SAMPLES[k]);
@@ -56,6 +58,7 @@ test("frontend renders every screen without errors", async () => {
     for (let i = 0; i < 12 && run("!S.pq.done"); i++) { run("answer(S.pq.qs[S.pq.i].ans);draw()"); expect(app()).toContain("Correct"); run("nextQ()"); }
     expect(app()).toContain("out of"); expect(run("cur().stars")).toBeGreaterThan(3);
   }
+  run("S.view='prog';draw()"); expect(app()).toContain("My stars"); expect(app()).toContain("bnav");
   run("S.view='add';S.files=[];draw()"); expect(app()).toContain("Make my lesson");
   run("S.lessons=[];S.view='home';draw()"); expect(app()).toContain("No chapters yet");
   expect(run("esc('<b>\"x\"</b>')")).not.toContain("<b>");
