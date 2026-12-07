@@ -21,19 +21,33 @@ async function sync(manual) {
   if (!S.cfg.sync || syncing || S.busy) return;
   syncing = true; S.sync = "busy"; if (manual) draw();
   try {
-    let r = await post("/api/sync", { lessons: S.lessons, del: S.del });
-    if (r.status === 401) { const c = prompt("Please enter the access code"); if (!c) throw new Error("code"); S.code = c.trim(); localStorage.setItem(CODEKEY, S.code); r = await post("/api/sync", { lessons: S.lessons, del: S.del }); }
+    const slim = () => S.lessons.map((l) => { const { pics, ...r } = l; return { ...r, np: (pics || []).length }; });
+    let r = await post("/api/sync", { lessons: slim(), del: S.del });
+    if (r.status === 401) { const c = prompt("Please enter the access code"); if (!c) throw new Error("code"); S.code = c.trim(); localStorage.setItem(CODEKEY, S.code); r = await post("/api/sync", { lessons: slim(), del: S.del }); }
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "sync " + r.status);
     const m = await r.json(), before = JSON.stringify(S.lessons.map((l) => [l.id, l.u]));
     const mine = new Map(S.lessons.map((l) => [l.id, l]));
-    S.lessons = m.lessons.map((o) => { const x = mine.get(o.id); if (x && (+x.u || 0) >= (+o.u || 0)) return x; const l = norm(o); l.id = String(o.id).slice(0, 40); l.stars = Math.max(0, Math.min(5, +o.stars || 0)); l.created = +o.created || Date.now(); l.u = +o.u || 0; return l; });
+    S.lessons = m.lessons.map((o) => { const x = mine.get(o.id); if (x && (+x.u || 0) >= (+o.u || 0)) return x; const l = norm(o); l.np = +o.np || 0; if (x && x.pics && x.pics.length === l.np) l.pics = x.pics; l.id = String(o.id).slice(0, 40); l.stars = Math.max(0, Math.min(5, +o.stars || 0)); l.created = +o.created || Date.now(); l.u = +o.u || 0; return l; });
     S.del = m.del || {};
     for (const l of S.lessons) snap[l.id] = JSON.stringify({ ...l, u: 0 });
     localStorage.setItem(KEY, JSON.stringify(S.lessons)); localStorage.setItem("learn-del", JSON.stringify(S.del));
+    await syncPics();
     S.sync = "ok"; if (S.id && !S.lessons.some((l) => l.id === S.id)) { S.id = null; if (S.view === "lesson") S.view = "home"; }
     if (manual || before !== JSON.stringify(S.lessons.map((l) => [l.id, l.u]))) draw();
   } catch (e) { S.sync = "err"; if (manual) say("Could not sync. Check internet and try again."); else draw(); }
   syncing = false;
+}
+const picSig = (l) => (l.pics || []).length + ":" + (l.pics || []).reduce((n, p) => n + p.img.length, 0);
+async function syncPics() {
+  let pu = {}; try { pu = JSON.parse(localStorage.getItem("learn-pu") || "{}"); } catch {}
+  let ch = false;
+  for (const l of S.lessons) {
+    try {
+      if (l.pics && l.pics.length) { if (pu[l.id] !== picSig(l)) { const r = await post("/api/pics", { id: l.id, pics: l.pics }); if (r.ok) { pu[l.id] = picSig(l); ch = true; } } }
+      else if (l.np > 0) { const r = await post("/api/pics", { id: l.id, get: true }); if (r.ok) { const j = await r.json(), n = norm({ pics: j.pics }); if (n.pics.length) { l.pics = n.pics; snap[l.id] = JSON.stringify({ ...l, u: 0 }); pu[l.id] = picSig(l); ch = true; } } }
+    } catch (e) {}
+  }
+  if (ch) { try { localStorage.setItem(KEY, JSON.stringify(S.lessons)); localStorage.setItem("learn-pu", JSON.stringify(pu)); } catch {} draw(); }
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) sync(); });
 setInterval(() => { if (!document.hidden) sync(); }, 60000);
@@ -108,15 +122,33 @@ async function makeLesson() {
     let r = await post("/api/analyze", { images: S.files.map((d) => d.split(",")[1]), subject: S.subj });
     if (r.status === 401) { const c = prompt("Please enter the access code"); if (!c) throw new Error("Access code needed"); S.code = c.trim(); localStorage.setItem(CODEKEY, S.code); r = await post("/api/analyze", { images: S.files.map((d) => d.split(",")[1]), subject: S.subj }); }
     const j = await r.json(); if (!r.ok) throw new Error(j.error || "Something went wrong");
-    let l = norm(j.lesson); const tgt = S.addTo && S.lessons.find((x) => x.id === S.addTo);
+    let l = norm(j.lesson); l.pics = await cropPics(S.files, j.lesson && j.lesson.pics); const tgt = S.addTo && S.lessons.find((x) => x.id === S.addTo);
     if (tgt) { const seen = new Set(tgt.lines.map((x) => x.t)), sw = new Set(tgt.words.map((x) => x.t)), sq = new Set(tgt.qa.map((x) => x.q.t));
       tgt.lines.push(...l.lines.filter((x) => !seen.has(x.t))); tgt.words.push(...l.words.filter((x) => !sw.has(x.t))); tgt.qa.push(...l.qa.filter((x) => !sq.has(x.q.t)));
-      tgt.maths.push(...l.maths); tgt.quiz.push(...l.quiz); l = tgt; S.pq = null; }
+      tgt.maths.push(...l.maths); tgt.quiz.push(...l.quiz); tgt.pics = (tgt.pics || []).concat(l.pics).slice(0, 10); l = tgt; S.pq = null; }
     else { if (S.title.trim()) l.title = S.title.trim(); if (S.subj !== "other" && !SUBJ[l.subject]) l.subject = S.subj; l.demo = !!j.demo; S.lessons.unshift(l); }
     save(); S.files = []; S.title = ""; S.addTo = null; S.id = l.id; S.tab = firstTab(l); S.view = "lesson"; S.rev = {};
     if (j.demo) setTimeout(() => say("Demo lesson. Add the AI key to read your own photos."), 400);
   } catch (e) { say(e.message || "Something went wrong"); }
   clearInterval(t); S.busy = false; draw();
+}
+const loadImg = (src) => new Promise((ok, no) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => no(new Error("img")); im.src = src; });
+async function cropPics(files, raw) {
+  const out = [];
+  for (const p of (Array.isArray(raw) ? raw : []).slice(0, 8)) {
+    try {
+      const pg = files[Math.round(+p.page || 1) - 1], b = Array.isArray(p.box) ? p.box.map(Number) : []; if (!pg || b.length !== 4 || b.some((n) => !isFinite(n))) continue;
+      let [y1, x1, y2, x2] = b.map((n) => Math.max(0, Math.min(1000, n))); if (y2 <= y1 || x2 <= x1) continue;
+      const w = x2 - x1, h = y2 - y1; if (w < 80 || h < 80 || (w > 940 && h > 940)) continue;
+      const px = w * 0.04, py = h * 0.04; x1 = Math.max(0, x1 - px); x2 = Math.min(1000, x2 + px); y1 = Math.max(0, y1 - py); y2 = Math.min(1000, y2 + py);
+      const im = await loadImg(pg), sx = (x1 / 1000) * im.naturalWidth, sy = (y1 / 1000) * im.naturalHeight, sw = ((x2 - x1) / 1000) * im.naturalWidth, sh = ((y2 - y1) / 1000) * im.naturalHeight;
+      const k = Math.min(1, 520 / Math.max(sw, sh)), c = document.createElement("canvas"); c.width = Math.max(1, Math.round(sw * k)); c.height = Math.max(1, Math.round(sh * k));
+      const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, sx, sy, sw, sh, 0, 0, c.width, c.height);
+      const img = c.toDataURL("image/jpeg", 0.8); if (img.length > 150000) continue;
+      out.push({ t: String(p.t || "").slice(0, 60), en: String(p.en || "").slice(0, 60), ml: String(p.ml || "").slice(0, 60), img });
+    } catch (e) {}
+  }
+  return out;
 }
 const post = (u, b) => fetch(u, { method: "POST", headers: { "Content-Type": "application/json", "x-code": S.code }, body: JSON.stringify(b) });
 function norm(x) {
@@ -124,6 +156,7 @@ function norm(x) {
   const sub = SUBJ[x && x.subject] ? x.subject : "other";
   return { id: "l" + Date.now() + Math.random().toString(36).slice(2, 6), title: s(x && x.title) || "New chapter", subject: sub, lang: BCP[x && x.lang] ? x.lang : SUBJ[sub].l, stars: 0, created: Date.now(),
     lines: a(x.lines).slice(0, 60).map(tx), words: a(x.words).slice(0, 30).map((w) => ({ ...tx(w), emoji: s(w && w.emoji) || "✨" })),
+    pics: a(x.pics).slice(0, 10).filter((p) => p && typeof p.img === "string" && /^data:image\/(jpeg|png|webp);base64,/.test(p.img) && p.img.length < 160000).map((p) => ({ t: s(p.t), en: s(p.en), ml: s(p.ml), img: p.img })),
     qa: a(x.qa).slice(0, 20).map((p) => ({ q: tx(p && p.q), a: tx(p && p.a) })),
     maths: a(x.maths).slice(0, 15).map((m) => ({ q: s(m.q), type: s(m.type), a: +m.a || 0, b: +m.b || 0, emoji: s(m.emoji) || "🔵", steps: a(m.steps).map(s), answer: s(m.answer), ml: s(m.ml) })),
     quiz: a(x.quiz).slice(0, 15).filter((q) => a(q.opts).length >= 2).map((q) => ({ q: s(q.q), opts: a(q.opts).map(s), ans: Math.max(0, Math.min(a(q.opts).length - 1, +q.ans || 0)), why: s(q.why) })) };
@@ -225,7 +258,7 @@ function openLesson(id) { stop(); S.id = id; const l = cur(); S.tab = firstTab(l
 const rowT = (k, lab, txt, c, extra = "") => `<button class="rw" style="--c:${c}" onclick="${k}"><span class="lb">${lab}</span><span class="tx ${extra}">${esc(txt)}</span><span class="sp">${ic("vol")}</span></button>`;
 function lessonView() {
   const l = cur(); if (!l) { S.view = "home"; return home(); }
-  const sj = SUBJ[l.subject], T = [["read", "📖", "Read", l.lines.length], ["words", "🔤", "Words", l.words.length], ["qa", "❓", "Questions", 1], ["maths", "🔢", "Maths", l.maths.length], ["practice", "🎯", "Practise", 1], ["edit", "✏️", "Fix", l.lines.length]].filter((t) => t[3]);
+  const sj = SUBJ[l.subject], T = [["read", "📖", "Read", l.lines.length], ["words", "🔤", "Words", l.words.length], ["qa", "❓", "Questions", 1], ["pics", "🖼️", "Pictures", l.pics.length], ["maths", "🔢", "Maths", l.maths.length], ["practice", "🎯", "Practise", 1], ["edit", "✏️", "Fix", l.lines.length]].filter((t) => t[3]);
   const miss = ["kn", "ml"].filter((x) => (x === "ml" || l.lang === x) && !hasVoice(x));
   let b = "";
   if (S.tab === "read") b = `<div class="rd two">` + l.lines.map((x, i) => `<div class="lc"><div class="top"><button class="play" data-k="l${i}all" onclick="sayLine(${i},'all')" aria-label="Play all three languages">${ic("play", 1)}</button><div class="t ${l.lang}" style="flex:1;min-width:0">${esc(x.t)}</div></div>
@@ -237,10 +270,12 @@ function lessonView() {
     <div style="padding:0 14px 14px">${S.rev["a" + i] ? `<div class="ans pop"><div class="top" style="padding:0"><button class="play" data-k="q${i}a" onclick="sayQA(${i},'a')">${ic("play", 1)}</button><div style="flex:1"><div class="t ${l.lang}" style="font-size:22px">${esc(p.a.t)}</div>${p.a.r ? `<div style="color:var(--kn);font-weight:800">${esc(p.a.r)}</div>` : ""}<div style="font-weight:700">${esc(p.a.en)}</div><div class="ml" style="color:#DB2777;font-weight:700">${esc(p.a.ml)}</div></div></div></div>` : `<button class="btn soft w" onclick="S.rev['a${i}']=1;draw()">${ic("bulb")} Show the answer</button>`}</div></div>`).join("") + `</div>`;
   if (S.tab === "maths") b = `<div class="rd two">` + l.maths.map((m, i) => `<div class="lc" style="padding:16px"><div class="top" style="padding:0"><button class="play" data-k="m${i}" onclick="sayMath(${i})" aria-label="Read aloud">${ic("play", 1)}</button><div style="flex:1;font-family:'Poppins';font-weight:600;font-size:18px">${i + 1}. ${esc(m.q)}</div></div>${vis(m, !!S.rev[i])}
     ${S.rev[i] ? `<div class="stp pop">${m.steps.map((s, k) => `<div class="s"><b class="n">${k + 1}</b><span style="font-weight:600">${esc(s)}</span></div>`).join("")}<div class="note ok"><b>Answer: ${esc(m.answer)}</b>${m.ml ? `<div class="ml" style="margin-top:4px">${esc(m.ml)}</div>` : ""}</div></div>` : `<button class="btn soft w" onclick="S.rev[${i}]=1;draw()">${ic("bulb")} Show how to solve</button>`}</div>`).join("") + `</div>`;
+  if (S.tab === "pics") b = `<div class="pics">${l.pics.map((p, i) => `<div class="pc"><button class="pimg" onclick="S.zoom=${i};draw()" aria-label="Enlarge picture"><img src="${p.img}" alt="${esc(p.en || "picture")}"></button><button class="x" onclick="dropPic(${i})" aria-label="Remove picture">×</button><div class="cap"><button class="play sm" data-k="p${i}" onclick="sayPic(${i})" aria-label="Play">${ic("play", 1)}</button><div style="min-width:0">${p.t ? `<div class="t ${l.lang}" style="font-size:22px">${esc(p.t)}</div>` : ""}${p.en ? `<div style="font-weight:800">${esc(p.en)}</div>` : ""}${p.ml ? `<div class="ml" style="color:var(--pink);font-weight:700">${esc(p.ml)}</div>` : ""}</div></div></div>`).join("")}</div><div class="mut" style="text-align:center;font-size:14px;margin-top:10px;font-weight:600">Tap a picture to see it bigger. Tap the x if a picture is wrong.</div>`;
   if (S.tab === "practice") b = practice(l);
   if (S.tab === "edit") b = `<div class="note">Check what the AI read. Fix any mistakes so the audio is right. Changes save automatically.</div><div class="card"><b>Chapter name</b><input class="in" style="margin-top:6px" value="${esc(l.title)}" oninput="cur().title=this.value;save()"></div>${l.lines.map((x, i) => `<div class="card">${[["t", "Original"], ["r", "Sounds like"], ["en", "English"], ["ml", "Malayalam"]].map(([f, n]) => `<div class="mut" style="font-size:13px;font-weight:800;margin-top:6px">${n}</div><textarea class="in ${f === "t" ? l.lang : f === "ml" ? "ml" : ""}" rows="1" oninput="cur().lines[${i}].${f}=this.value;save()">${esc(x[f])}</textarea>`).join("")}</div>`).join("")}<button class="btn red w" onclick="delLesson()">${ic("trash")} Delete this chapter</button>`;
   return bar() + `<div class="pg"><div class="lh"><span class="chip" style="--c:${sj.c}">${sj.e} ${sj.n}</span>${l.demo ? `<span class="chip" style="--c:#6B6890">Sample</span>` : ""}<span style="margin-left:auto;color:#b9850a;font-weight:800">${"★".repeat(l.stars || 0)}${"☆".repeat(5 - (l.stars || 0))}</span></div>
   <div class="tabs">${T.map((t) => `<button class="tab ${S.tab === t[0] ? "on" : ""}" onclick="stop();S.tab='${t[0]}';if('${t[0]}'==='practice'&&!S.pq)startPractice();else draw()"><span class="e">${t[1]}</span>${t[2]}</button>`).join("")}</div>
+  ${S.zoom != null && l.pics[S.zoom] ? `<div class="zoom" onclick="S.zoom=null;draw()"><img src="${l.pics[S.zoom].img}" alt=""><div>Tap anywhere to close</div></div>` : ""}
   ${miss.length && ["read", "words", "qa"].includes(S.tab) ? `<div class="note">No ${miss.map((x) => ({ kn: "Kannada", ml: "Malayalam" }[x])).join(" or ")} voice found on this device. On Android: Settings, Language, Text-to-speech, install it. On a laptop, Microsoft Edge has the best Kannada and Malayalam voices.</div>` : ""}${b}${S.tab !== "practice" ? `<div class="card" style="margin-top:16px"><div class="h2" style="margin:0 0 10px;font-size:16px">This chapter</div><div style="display:grid;gap:10px"><button class="btn soft w" onclick="addPages()">${ic("plus")} Add more pages to this chapter</button><button class="btn soft w" onclick="shareChapter()">${ic("img")} Share to another device</button></div></div>` : ""}</div>` + nav();
 }
 function practice(l) {
@@ -252,10 +287,12 @@ function practice(l) {
   ${q.opts.map((o, i) => `<button class="opt ${p.pick >= 0 ? (i === q.ans ? "good" : i === p.pick ? "wrong" : "") : ""} ${/[\u0C80-\u0CFF]/.test(o) ? "kn" : ""}" onclick="answer(${i})"><span class="k">${K[i] || i + 1}</span><span>${esc(o)}</span></button>`).join("")}
   ${p.pick >= 0 ? `<div class="card pop" style="border:2px solid ${p.pick === q.ans ? "var(--mint)" : "var(--bad)"}"><b class="hd">${p.pick === q.ans ? "🎉 Correct! Well done!" : "Not quite. Let us learn it:"}</b><div style="font-weight:600;margin-top:4px">${esc(q.why || "")}</div>${q.vis ? vis(q.vis, true) : ""}</div><button class="btn lg w" onclick="nextQ()">${p.i + 1 >= p.qs.length ? "See my stars" : "Next"}</button>` : ""}`;
 }
+const sayPic = (i) => { const x = cur().pics[i], a = []; if (x.t) a.push([x.t, L0()]); if (x.en) a.push([x.en, "en"]); if (x.ml) a.push([x.ml, "ml"]); if (a.length) play("p" + i, a); };
+function dropPic(i) { if (!confirm("Remove this picture?")) return; const l = cur(); l.pics.splice(i, 1); S.zoom = null; if (!l.pics.length) S.tab = "read"; save(); draw(); }
 function addPages() { S.addTo = S.id; S.subj = cur().subject; S.files = []; go("add"); }
 const enc = (o) => btoa(unescape(encodeURIComponent(JSON.stringify(o))));
 async function shareChapter() {
-  const l = cur(), code = "LWM1:" + enc({ ...l, demo: false });
+  const l = cur(), code = "LWM1:" + enc({ ...l, demo: false, pics: [] });
   try { if (navigator.share) { await navigator.share({ title: l.title, text: code }); return; } } catch (e) { if (e && e.name === "AbortError") return; }
   try { await navigator.clipboard.writeText(code); say("Chapter code copied. Paste it in WhatsApp or Notes."); } catch { prompt("Copy this chapter code:", code); }
 }

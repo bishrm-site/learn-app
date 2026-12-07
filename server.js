@@ -20,10 +20,11 @@ Return ONLY JSON with this exact shape (omit nothing, use empty arrays if not ap
 {"title":"short chapter title in English","subject":"kannada|english|maths|evs|hindi|other","lang":"kn|en|hi",
 "lines":[{"t":"line exactly as printed","r":"pronunciation in simple English letters, how it sounds (for example: amma haalu kottaru)","en":"simple English meaning","ml":"meaning in Malayalam script"}],
 "words":[{"t":"key word","r":"pronunciation","en":"meaning","ml":"Malayalam meaning","emoji":"one fitting emoji"}],
+"pics":[{"page":1,"box":[0,0,1000,1000],"t":"label printed near the picture, else empty","en":"what it shows in 1 to 4 simple words","ml":"Malayalam name"}],
 "qa":[{"q":{"t":"","r":"","en":"","ml":""},"a":{"t":"","r":"","en":"","ml":""}}],
 "maths":[{"q":"problem in simple words","type":"add|sub|mul|div|count|other","a":0,"b":0,"emoji":"one emoji for the objects","steps":["short step 1","short step 2"],"answer":"final answer","ml":"one-sentence explanation in Malayalam"}],
 "quiz":[{"q":"a new easy question about this chapter","opts":["A","B","C","D"],"ans":0,"why":"one short reason"}]}
-Rules: Keep language very simple for a 7-year-old. Use at most 40 lines, 15 words, 10 qa, 8 maths, 8 quiz. For the qa array, include every question and its answer printed in the exercises, and if an answer is missing, write a correct one. If the text is already English, still fill r with an easy sound guide only when useful, otherwise "". For maths pages, copy the sums, set a and b to the numbers, and write steps a child can follow. "ans" is the zero-based index of the right option. Never invent content that is not related to the pages. Output valid JSON only.`;
+Rules: Keep language very simple for a 7-year-old. Use at most 40 lines, 15 words, 10 qa, 8 maths, 8 quiz. For the qa array, include every question and its answer printed in the exercises, and if an answer is missing, write a correct one. If the text is already English, still fill r with an easy sound guide only when useful, otherwise "". For maths pages, copy the sums, set a and b to the numbers, and write steps a child can follow. "ans" is the zero-based index of the right option. For pics, list up to 6 of the most important real pictures on the pages: photos or drawings of famous places, people, animals or objects linked to the chapter theme. Skip borders, bullets, tiny icons and decoration. "page" is the 1-based number of the image the picture is on. "box" is [ymin,xmin,ymax,xmax], each 0 to 1000 relative to that page image, tight around the picture only and not the text around it. Never invent content that is not related to the pages. Output valid JSON only.`;
 
 const hits = new Map();
 function limited(key, max, ms) {
@@ -109,6 +110,19 @@ export function createApp({ port = 3000 } = {}) {
         if (out.length > 900_000) return json({ error: "Library is too large. Delete old chapters." }, 413);
         await kv(["SET", syncKey(), out]);
         return json(m);
+      }
+      if (p === "/api/pics" && req.method === "POST") {
+        if (!syncOn()) return json({ error: "Sync is not set up" }, 404);
+        if (!codeOk(req)) return json({ error: "Wrong access code" }, 401);
+        if (limited("pc:" + ip, 400, 3_600_000)) return json({ error: "Too many requests. Try later." }, 429);
+        const body = await req.json().catch(() => null);
+        if (!body || typeof body.id !== "string" || !/^[\w-]{1,40}$/.test(body.id)) return json({ error: "Bad data" }, 400);
+        const k = syncKey() + ":p:" + body.id;
+        if (body.get) { let v = null; try { v = JSON.parse((await kv(["GET", k])) || "null"); } catch {} return json({ pics: Array.isArray(v) ? v : [] }); }
+        if (!Array.isArray(body.pics) || body.pics.length > 10) return json({ error: "Bad data" }, 400);
+        const pics = body.pics.filter((x) => x && typeof x.img === "string" && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(x.img) && x.img.length < 160000).map((x) => ({ t: String(x.t || "").slice(0, 60), en: String(x.en || "").slice(0, 60), ml: String(x.ml || "").slice(0, 60), img: x.img }));
+        const out = JSON.stringify(pics); if (out.length > 900_000) return json({ error: "Pictures are too large" }, 413);
+        await kv(["SET", k, out]); return json({ ok: true, n: pics.length });
       }
       if (p === "/api/analyze" && req.method === "POST") {
         if (!codeOk(req)) return json({ error: "Wrong access code" }, 401);

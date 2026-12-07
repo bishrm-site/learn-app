@@ -58,6 +58,10 @@ test("frontend renders every screen without errors", async () => {
     for (let i = 0; i < 12 && run("!S.pq.done"); i++) { run("answer(S.pq.qs[S.pq.i].ans);draw()"); expect(app()).toContain("Correct"); run("nextQ()"); }
     expect(app()).toContain("out of"); expect(run("cur().stars")).toBeGreaterThan(3);
   }
+  ctx.__p = JSON.stringify({ title: "Pics", subject: "evs", lines: [{ t: "a", r: "", en: "x", ml: "y" }], pics: [{ t: "ಲಾಲ್‌ಬಾಗ್", en: "Lalbagh garden", ml: "ലാൽബാഗ്", img: "data:image/jpeg;base64,/9j/4AAQ" }, { en: "bad", img: "http://evil/x.png" }] });
+  run("{const L=norm(JSON.parse(__p));S.lessons.unshift(L);S.id=L.id;S.view='lesson';S.tab='pics';draw()}");
+  expect(run("cur().pics.length")).toBe(1); expect(app()).toContain("Pictures"); expect(app()).toContain("data:image/jpeg;base64,/9j/4AAQ"); expect(app()).toContain("Lalbagh garden");
+  run("S.zoom=0;draw()"); expect(app()).toContain("class=\"zoom\""); run("S.zoom=null");
   run("S.view='prog';draw()"); expect(app()).toContain("My stars"); expect(app()).toContain("bnav");
   run("S.view='add';S.files=[];draw()"); expect(app()).toContain("Make my lesson");
   run("S.lessons=[];S.view='home';draw()"); expect(app()).toContain("No chapters yet");
@@ -81,4 +85,17 @@ test("sync merges chapters between two devices", async () => {
   expect((await post("/api/sync", { nope: 1 }, h)).status).toBe(400);
   delete process.env.UPSTASH_REDIS_REST_URL; delete process.env.UPSTASH_REDIS_REST_TOKEN; delete process.env.APP_CODE; fake.stop(true);
   expect((await post("/api/sync", { lessons: [], del: {} })).status).toBe(404);
+});
+
+test("pictures are stored per chapter and validated", async () => {
+  const store = new Map();
+  const fake = Bun.serve({ port: 0, async fetch(req) { const c = await req.json(); if (c[0] === "GET") return Response.json({ result: store.get(c[1]) ?? null }); store.set(c[1], c[2]); return Response.json({ result: "OK" }); } });
+  process.env.UPSTASH_REDIS_REST_URL = "http://localhost:" + fake.port; process.env.UPSTASH_REDIS_REST_TOKEN = "t"; process.env.APP_CODE = "2468";
+  const h = { "x-code": "2468" }, good = { t: "x", en: "Lalbagh", ml: "m", img: "data:image/jpeg;base64,/9j/4AAQ" };
+  expect((await post("/api/pics", { id: "l1", pics: [good] })).status).toBe(401);
+  expect((await post("/api/pics", { id: "../x", pics: [good] }, h)).status).toBe(400);
+  const r = await (await post("/api/pics", { id: "l1", pics: [good, { img: "http://evil" }, { img: "data:text/html;base64,AAAA" }] }, h)).json(); expect(r.n).toBe(1);
+  const g = await (await post("/api/pics", { id: "l1", get: true }, h)).json(); expect(g.pics.length).toBe(1); expect(g.pics[0].en).toBe("Lalbagh");
+  expect((await (await post("/api/pics", { id: "none", get: true }, h)).json()).pics).toEqual([]);
+  delete process.env.UPSTASH_REDIS_REST_URL; delete process.env.UPSTASH_REDIS_REST_TOKEN; delete process.env.APP_CODE; fake.stop(true);
 });
