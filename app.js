@@ -54,17 +54,20 @@ const sayText = (k, t, l) => play(k, [[t, l]]);
 function shrink(file) {
   const draw2 = (src, w, h) => { const k = Math.min(1, 1400 / Math.max(w, h)), c = document.createElement("canvas"); c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
     const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(src, 0, 0, c.width, c.height); return c.toDataURL("image/jpeg", 0.8); };
-  const viaImg = () => new Promise((res, rej) => {
-    const url = URL.createObjectURL(file), im = new Image();
-    im.onload = () => { try { res(draw2(im, im.naturalWidth || im.width, im.naturalHeight || im.height)); } catch (e) { rej(e); } URL.revokeObjectURL(url); };
-    im.onerror = () => { URL.revokeObjectURL(url); rej(new Error("decode")); }; im.src = url;
+  const load = (url, revoke) => new Promise((res, rej) => {
+    const im = new Image();
+    im.onload = () => { try { res(draw2(im, im.naturalWidth || im.width, im.naturalHeight || im.height)); } catch (e) { rej(e); } if (revoke) URL.revokeObjectURL(url); };
+    im.onerror = () => { if (revoke) URL.revokeObjectURL(url); rej(new Error("image decode failed")); }; im.src = url;
   });
-  if (window.createImageBitmap) return createImageBitmap(file, { imageOrientation: "from-image" }).then((bm) => { const d = draw2(bm, bm.width, bm.height); bm.close && bm.close(); return d; }).catch(viaImg);
-  return viaImg();
+  const reader = () => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error || new Error("read failed")); r.readAsDataURL(file); });
+  const bitmap = () => createImageBitmap(file).then((bm) => { const d = draw2(bm, bm.width, bm.height); bm.close && bm.close(); return d; });
+  const raw = () => file.type === "image/jpeg" && file.size < 3200000 ? reader() : Promise.reject(new Error("no raw fallback"));
+  const tries = [() => load(URL.createObjectURL(file), true), () => reader().then((u) => load(u, false)), bitmap, raw]; let last;
+  return tries.reduce((p, t) => p.catch((e) => { last = e; return t(); }), Promise.reject(new Error("start"))).catch((e) => { throw new Error((e && e.message) || (last && last.message) || "unknown"); });
 }
 async function pick(inp) {
   const fs = [...inp.files].slice(0, 4 - S.files.length);
-  for (const f of fs) { try { S.files.push(await shrink(f)); } catch { say("This photo type is not supported (HEIC?). Use the Take photo button, or choose a JPG or PNG."); } }
+  for (const f of fs) { try { S.files.push(await shrink(f)); } catch (e) { say("Could not open this photo (" + (f.type || "unknown type") + ", " + Math.round(f.size / 1024) + " KB): " + e.message); } }
   inp.value = ""; draw();
 }
 const dropPhoto = (i) => { S.files.splice(i, 1); draw(); };
