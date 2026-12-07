@@ -1,0 +1,62 @@
+import { test, expect, beforeAll, afterAll } from "bun:test";
+import vm from "node:vm";
+import { createApp } from "./server.js";
+let srv, base;
+beforeAll(() => { delete process.env.GEMINI_API_KEY; delete process.env.APP_CODE; srv = createApp({ port: 0 }); base = "http://localhost:" + srv.port; });
+afterAll(() => srv.stop(true));
+const post = (p, b, h = {}) => fetch(base + p, { method: "POST", headers: { "Content-Type": "application/json", ...h }, body: JSON.stringify(b) });
+
+test("health, config and pages", async () => {
+  expect((await (await fetch(base + "/api/health")).json()).ok).toBe(true);
+  expect((await (await fetch(base + "/api/config")).json()).demo).toBe(true);
+  const h = await fetch(base + "/"); expect(h.status).toBe(200); expect(h.headers.get("content-security-policy")).toContain("default-src 'self'");
+  expect((await fetch(base + "/app.js")).status).toBe(200);
+  expect((await fetch(base + "/server.js")).status).toBe(404);
+  expect((await fetch(base + "/../server.js")).status).toBe(404);
+});
+test("analyze validates input and returns demo lessons without a key", async () => {
+  expect((await post("/api/analyze", { images: [] })).status).toBe(400);
+  expect((await post("/api/analyze", { images: ["<script>"] })).status).toBe(400);
+  const k = await (await post("/api/analyze", { images: ["QUJD"], subject: "kannada" })).json();
+  expect(k.demo).toBe(true); expect(k.lesson.lines.length).toBeGreaterThan(2); expect(k.lesson.lines[0].t).toMatch(/[\u0C80-\u0CFF]/);
+  const m = await (await post("/api/analyze", { images: ["QUJD"], subject: "maths" })).json();
+  expect(m.lesson.maths.length).toBeGreaterThan(3);
+});
+test("access code protects the AI endpoint when set", async () => {
+  process.env.APP_CODE = "2468";
+  expect((await post("/api/analyze", { images: ["QUJD"] })).status).toBe(401);
+  expect((await post("/api/analyze", { images: ["QUJD"] }, { "x-code": "0000" })).status).toBe(401);
+  expect((await post("/api/analyze", { images: ["QUJD"] }, { "x-code": "2468" })).status).toBe(200);
+  delete process.env.APP_CODE;
+});
+test("every sample line has all four fields", async () => {
+  const { SAMPLES } = await import("./samples.js");
+  for (const l of SAMPLES.kannada.lines) for (const f of ["t", "r", "en", "ml"]) expect(l[f].length).toBeGreaterThan(0);
+  for (const w of SAMPLES.kannada.words) for (const f of ["t", "r", "en", "ml", "emoji"]) expect(w[f].length).toBeGreaterThan(0);
+});
+test("frontend renders every screen without errors", async () => {
+  const src = await Bun.file(import.meta.dir + "/app.js").text();
+  const els = {}; const el = (id) => (els[id] ||= { innerHTML: "", dataset: {}, textContent: "" });
+  const store = {};
+  const ctx = { document: { getElementById: el, querySelectorAll: () => [] }, localStorage: { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v } },
+    fetch: () => Promise.reject(new Error("x")), scrollY: 0, scrollTo() {}, setTimeout, clearInterval, setInterval, confirm: () => true, prompt: () => "", console };
+  ctx.window = ctx; vm.createContext(ctx); vm.runInContext(src, ctx);
+  const run = (c) => vm.runInContext(c, ctx), app = () => els.app.innerHTML;
+  run("draw()"); expect(app()).toContain("Add a new chapter");
+  const { SAMPLES } = await import("./samples.js");
+  for (const k of ["kannada", "maths"]) {
+    ctx.__j = JSON.stringify(SAMPLES[k]);
+    run("{const L=norm(JSON.parse(__j));S.lessons.unshift(L);S.id=L.id;S.view='lesson'}");
+    for (const t of ["read", "words", "qa", "maths", "practice", "edit"]) {
+      run(`S.tab='${t}';S.pq=null;S.rev={};draw()`);
+      if (t === "read" && k === "kannada") { expect(app()).toContain("idu nanna mane"); expect(app()).toContain("ഇത് എന്റെ വീടാണ്"); }
+      if (t === "maths" && k === "maths") { expect(app()).toContain("grp"); run("S.rev={0:1,1:1,2:1,3:1,4:1};draw()"); expect(app()).toContain("8 + 5 = 13"); expect(app()).toContain("12 − 4 = 8"); expect(app()).toContain("3 × 4 = 12"); expect(app()).toContain("8 ÷ 2 = 4"); expect(app()).toContain("<svg"); }
+    }
+    run("startPractice()"); expect(app()).toContain("Question 1 of");
+    for (let i = 0; i < 12 && run("!S.pq.done"); i++) { run("answer(S.pq.qs[S.pq.i].ans);draw()"); expect(app()).toContain("Correct"); run("nextQ()"); }
+    expect(app()).toContain("out of"); expect(run("cur().stars")).toBeGreaterThan(3);
+  }
+  run("S.view='add';S.files=[];draw()"); expect(app()).toContain("Make my lesson");
+  run("S.lessons=[];S.view='home';draw()"); expect(app()).toContain("No chapters yet");
+  expect(run("esc('<b>\"x\"</b>')")).not.toContain("<b>");
+});
